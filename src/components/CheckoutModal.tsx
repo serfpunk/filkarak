@@ -20,7 +20,7 @@ export function CheckoutModal({ service, pendingOrder, onClose, onCreateOrder }:
   };
   const openTribute = () => {
     const tg = window.Telegram?.WebApp;
-    if (tg?.openLink) tg.openLink(TRIBUTE_TEST_URL);
+    if (tg?.openTelegramLink) tg.openTelegramLink(TRIBUTE_TEST_URL);
     else window.location.assign(TRIBUTE_TEST_URL);
   };
   return <div role="dialog" aria-modal="true" aria-labelledby="checkout-title" className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
@@ -29,8 +29,8 @@ export function CheckoutModal({ service, pendingOrder, onClose, onCreateOrder }:
       {error && <p className="text-red-700 text-sm">{error}</p>}
       {service && isTributeTestService(service) ? <div className="space-y-4">
         <p>{service.title} · {formatRub(service.priceRub)}</p>
-        <p className="text-sm">Вы перейдёте на страницу Tribute. Условия и дальнейшее оформление — на стороне Tribute. Заказ не появится автоматически в разделе «Мои заказы».</p>
-        <button type="button" onClick={openTribute} className="w-full rounded-xl bg-blue-700 text-white p-3">Перейти в Tribute</button>
+        <p className="text-sm">Откроется сообщение с товаром в Telegram. Нажмите кнопку в сообщении, чтобы перейти к оформлению через Tribute. Заказ не появится автоматически в разделе «Мои заказы».</p>
+        <button type="button" onClick={openTribute} className="w-full rounded-xl bg-blue-700 text-white p-3">Открыть карточку в Telegram</button>
       </div> : service ? <form onSubmit={submit} className="space-y-4">
         <p>{service.title} · {formatRub(service.priceRub)} · до {service.executionDays} дней</p>
         <p className="text-sm">Оплата не подключена. Заказ будет оформлен без списания денег; срок начнётся сразу.</p>
