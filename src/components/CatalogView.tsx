@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isTributeTestService } from '../lib/tributeTest';
 import { ArrowRight, Bell, Clock, ShieldCheck, Sparkles } from 'lucide-react';
 import {
   BroadcastNotification,
@@ -30,6 +31,7 @@ export function CatalogView({
 }: CatalogViewProps) {
   const [categoryFilter, setCategoryFilter] = useState<'all' | ServiceCategory>('all');
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
+  const hasTributeTest = services.some(isTributeTestService);
 
   const categories: { id: 'all' | ServiceCategory; label: string }[] = [
     { id: 'all', label: 'Все услуги' },
@@ -116,7 +118,7 @@ export function CatalogView({
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 text-white">
             <p className="text-sm font-semibold">{creatorProfile.name}</p>
             <p className="text-xs text-zinc-200">
-              Заказы оформляются без оплаты
+              {hasTributeTest ? 'Оплата тестовой сигны — через Tribute' : 'Заказы оформляются без оплаты'}
             </p>
           </div>
         </div>
@@ -129,7 +131,7 @@ export function CatalogView({
           <div>
             <h2 className="text-sm font-semibold text-zinc-900">Срок выполнения</h2>
             <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-              Срок указан в карточке каждой услуги. Таймер начинается после оформления.
+              {hasTributeTest ? 'Для тестовой сигны срок указан в Tribute; для остальных заказов таймер начинается после оформления.' : 'Срок указан в карточке каждой услуги. Таймер начинается после оформления.'}
             </p>
           </div>
         </div>
@@ -138,10 +140,10 @@ export function CatalogView({
           <ShieldCheck className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
           <div>
             <h2 className="text-sm font-semibold text-zinc-900">
-              Оплата пока не подключена
+              {hasTributeTest ? 'Оплата тестовой сигны' : 'Оплата пока не подключена'}
             </h2>
             <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-              Сейчас заказ оформляется без списания денег. Оплату подключим позже.
+              {hasTributeTest ? 'Тестовая сигна оплачивается на странице Tribute. Остальные заказы оформляются без оплаты.' : 'Сейчас заказ оформляется без списания денег. Оплату подключим позже.'}
             </p>
           </div>
         </div>
@@ -163,7 +165,7 @@ export function CatalogView({
           <div>
             <h2 className="font-display text-2xl font-bold text-zinc-950">Каталог сигн и услуг</h2>
             <p className="text-sm text-zinc-500 mt-0.5">
-              Выберите формат и укажите пожелания при оформлении
+              {hasTributeTest ? 'Выберите формат и ознакомьтесь с условиями оформления' : 'Выберите формат и укажите пожелания при оформлении'}
             </p>
           </div>
 

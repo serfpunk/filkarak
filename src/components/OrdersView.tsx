@@ -36,7 +36,7 @@ export function OrdersView({
           <div>
             <h1 className="font-display text-2xl font-bold text-zinc-950">Мои заказы</h1>
             <p className="text-sm text-zinc-500 mt-0.5">
-              Срок выполнения указан в карточке услуги. Оплата пока не подключена.
+              Здесь отображаются заказы, оформленные в приложении. Заказы через Tribute здесь не отображаются.
             </p>
           </div>
           <span className="font-mono-tabular text-xs font-medium text-zinc-500">
