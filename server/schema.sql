@@ -52,3 +52,13 @@ CREATE TABLE IF NOT EXISTS ch_telegram_users (
 INSERT INTO ch_settings (id, name, handle, tagline, bio, avatar_url, response_time_label)
 VALUES (1, 'Ваш креатор', '@creator', 'Персональные услуги', 'Добавьте описание в админке.', '', 'Срок указан в услуге')
 ON CONFLICT (id) DO NOTHING;
+
+-- Durable notifications; the business event and queue entry commit together.
+CREATE TABLE IF NOT EXISTS ch_telegram_outbox (
+  id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, message TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), lease_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), sent_at TIMESTAMPTZ,
+  last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS ch_telegram_outbox_due_idx ON ch_telegram_outbox(status, next_attempt_at);

@@ -3,6 +3,7 @@ import net from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { CrmLogEntry } from '../src/shared/domain';
 import { afterCommit, getStore, saveStore } from './store';
+import { retainCrmLogs } from './crmRetention';
 import { verifyTelegramInitData, previewAllowed } from './auth';
 
 interface SocketClientMeta {
@@ -181,9 +182,7 @@ export async function dispatchCrmEvent(params: {
   };
 
   store.crmLogs.unshift(entry);
-  if (store.crmLogs.length > 50) {
-    store.crmLogs = store.crmLogs.slice(0, 50);
-  }
+  store.crmLogs = retainCrmLogs(store.crmLogs);
   saveStore(store);
 
   broadcastToAdmins('crm:log', entry);

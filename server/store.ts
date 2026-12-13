@@ -30,7 +30,7 @@ const normalize = (row: Record<string, unknown>) => Object.fromEntries(
   Object.entries(row).filter(([,v]) => v !== null).map(([k,v]) => [k, v instanceof Date ? v.toISOString() : v])
 );
 let pool: pg.Pool;
-interface TransactionContext { store: AppStore; before: AppStore; dirty: boolean; afterCommit: Array<() => void> }
+interface TransactionContext { store: AppStore; before: AppStore; dirty: boolean; afterCommit: Array<() => void>; client?: PoolClient }
 const context = new AsyncLocalStorage<TransactionContext>();
 
 export async function initializeDatabase(): Promise<void> {
@@ -92,7 +92,7 @@ export const databaseRequest: RequestHandler = async (_req, res, next) => {
     await client.query('SELECT pg_advisory_xact_lock(1642900881)');
     const store = await loadStore(client);
     if (res.destroyed) { await client.query('ROLLBACK'); client.release(); return; }
-    const state: TransactionContext = { store, before: structuredClone(store), dirty: false, afterCommit: [] };
+    const state: TransactionContext = { store, before: structuredClone(store), dirty: false, afterCommit: [], client };
     const db = client;
     context.run(state, () => {
       let ended = false;
@@ -135,6 +135,34 @@ export const databaseRequest: RequestHandler = async (_req, res, next) => {
     res.status(503).json({ error: 'База данных недоступна. Попробуйте позже.' });
   }
 };
+/** Enqueue in the current request transaction, so an event and its notice cannot split. */
+export async function enqueueTelegramNotice(id: string, chatId: string, message: string): Promise<void> {
+  const client = context.getStore()?.client;
+  if (!client) throw new Error('Очередь доступна только внутри транзакции');
+  await client.query(`INSERT INTO ch_telegram_outbox (id, chat_id, message) VALUES ($1,$2,$3)
+    ON CONFLICT (id) DO NOTHING`, [id, chatId, message]);
+}
+export async function getTelegramNoticeCounts(): Promise<{ pending: number; failed: number; failedNotices: Array<{ id: string; chatId: string }> }> {
+  const client = context.getStore()?.client;
+  if (!client) throw new Error('Очередь доступна только внутри транзакции');
+  const result = await client.query("SELECT status, COUNT(*)::int AS count FROM ch_telegram_outbox WHERE status IN ('pending','sending','failed') GROUP BY status");
+  let pending = 0, failed = 0;
+  for (const row of result.rows) { if (row.status === 'failed') failed += Number(row.count); else pending += Number(row.count); }
+  const failures = await client.query("SELECT id, chat_id FROM ch_telegram_outbox WHERE status='failed' ORDER BY created_at DESC LIMIT 10");
+  return { pending, failed, failedNotices: failures.rows.map(row => ({ id: row.id, chatId: row.chat_id })) };
+}
+export async function cancelPendingPaymentNotice(purchaseId: string): Promise<void> {
+  const client = context.getStore()?.client;
+  if (!client) throw new Error('Очередь доступна только внутри транзакции');
+  await client.query("UPDATE ch_telegram_outbox SET status='cancelled', last_error='Оплата возвращена' WHERE id=$1 AND status IN ('pending','failed')", [`tribute-purchase-${purchaseId}:customer`]);
+}
+export async function retryFailedTelegramNotice(id: string): Promise<boolean> {
+  const client = context.getStore()?.client;
+  if (!client) throw new Error('Очередь доступна только внутри транзакции');
+  const result = await client.query("UPDATE ch_telegram_outbox SET status='pending', next_attempt_at=NOW(), last_error=NULL WHERE id=$1 AND status='failed' RETURNING id", [id]);
+  return result.rows.length > 0;
+}
+export function getDatabasePool(): pg.Pool { return pool; }
 export function getStore(): AppStore {
   const state = context.getStore();
   if (!state) throw new Error('Хранилище доступно только внутри транзакции запроса');
