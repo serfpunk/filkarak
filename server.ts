@@ -61,6 +61,15 @@ async function startServer(): Promise<void> {
   await initializeDatabase();
   const app = express();
   app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.url === '/api/tribute/webhook') (req as any).tributeRawBody = Buffer.from(buf); } }));
+  // Diagnose malformed Tribute JSON without logging the request, headers, or credentials.
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path === '/api/tribute/webhook' && typeof err === 'object' && err !== null && 'type' in err && err.type === 'entity.parse.failed') {
+      console.warn('TRIBUTE_DIAG invalid_json');
+      res.status(400).json({ error: 'Webhook not accepted' });
+      return;
+    }
+    next(err);
+  });
   app.use('/api/admin/orders/:id/deliver-media', requireAdminAuth, express.raw({ type: 'application/octet-stream', limit: '20mb' }));
   // Network diagnostics run outside the database transaction, only on an admin's request.
   app.post('/api/admin/tribute/check-product', requireAdminAuth, async (_req, res) => {
@@ -82,7 +91,28 @@ async function startServer(): Promise<void> {
   app.post('/api/tribute/webhook', async (req, res) => {
     const result = parseTributeWebhook((req as any).tributeRawBody, req.get('trbt-signature'),
       process.env.TRIBUTE_API_KEY?.trim() || '', process.env.TRIBUTE_PRODUCT_ID?.trim() || '');
-    if (result.kind === 'error') { res.status(result.status).json({ error: 'Webhook not accepted' }); return; }
+    if (result.kind === 'error') {
+      // A 400 from the parser has already passed signature verification. Log only
+      // fixed field names, never raw request data, signature, or customer values.
+      if (result.status === 400) {
+        const event = req.body;
+        if (!event || typeof event !== 'object' || typeof event.name !== 'string') {
+          console.warn('TRIBUTE_DIAG invalid_event_name');
+        } else {
+          const p = event.payload;
+          const validId = (v: unknown): boolean =>
+            typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ||
+            typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v);
+          const invalid: string[] = [];
+          if (!validId(p?.purchase_id)) invalid.push('purchase_id');
+          if (!validId(p?.product_id)) invalid.push('product_id');
+          if (!Number.isSafeInteger(p?.amount) || p.amount < 0) invalid.push('amount');
+          if (typeof p?.currency !== 'string' || !/^[a-zA-Z]{3}$/.test(p.currency)) invalid.push('currency');
+          console.warn(`TRIBUTE_DIAG invalid_fields=${invalid.length ? invalid.join(',') : 'unknown'}`);
+        }
+      }
+      res.status(result.status).json({ error: 'Webhook not accepted' }); return;
+    }
     if (result.kind === 'ignored') { res.json({ status: 'ignored' }); return; }
     const purchase = result.purchase;
     const store = getStore();
