@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Bell, CheckCircle2, Clock, ExternalLink, AlertTriangle } from 'lucide-react';
+import { tributeCheckoutUrl } from '../lib/tributeTest';
 import {
   BroadcastNotification,
   formatRub,
@@ -36,7 +37,7 @@ export function OrdersView({
           <div>
             <h1 className="font-display text-2xl font-bold text-zinc-950">Мои заказы</h1>
             <p className="text-sm text-zinc-500 mt-0.5">
-              Здесь отображаются заказы, оформленные в приложении. Заказы через Tribute здесь не отображаются.
+              Здесь отображаются заказы, оформленные в приложении. Оплата через Tribute требует подтверждения.
             </p>
           </div>
           <span className="font-mono-tabular text-xs font-medium text-zinc-500">
@@ -142,7 +143,12 @@ export function OrdersView({
                   )}
 
                   {order.status === 'awaiting_payment' && (
-                    <p className="text-xs text-zinc-500">Старый заказ ожидает обработки. Оплата пока отключена; обратитесь в поддержку.</p>
+                    order.paymentStatus === 'awaiting_confirmation' ? <div className="space-y-2">
+                      <p className="text-xs text-zinc-500">Ожидается проверка оплаты. Если вы уже оплатили, не оплачивайте повторно и обратитесь в поддержку.</p>
+                      {tributeCheckoutUrl(order.paymentConfirmationUrl) ?
+                        <button type="button" onClick={() => onResumePayment(order)} className="text-xs font-semibold text-blue-700 underline">Открыть оплату Tribute</button> :
+                        <p className="text-xs text-amber-700">Ссылка этого заказа больше не используется. Обратитесь в поддержку.</p>}
+                    </div> : <p className="text-xs text-zinc-500">Старый заказ ожидает обработки. Обратитесь в поддержку.</p>
                   )}
 
                   {order.status === 'completed' && (

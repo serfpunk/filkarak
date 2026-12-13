@@ -228,7 +228,7 @@ export function CatalogView({
 
                   <div className="p-5 space-y-2.5">
                     <p className="text-xs text-zinc-500">
-                      {getCategoryLabel(service.category)} · До {service.executionDays} дней
+                      {getCategoryLabel(service.category)} · До {isTributeTestService(service) ? 2 : service.executionDays} дней
                     </p>
                     <h3 className="font-display text-lg font-semibold text-zinc-950 leading-snug">
                       {service.title}
@@ -246,10 +246,11 @@ export function CatalogView({
                   <button
                     type="button"
                     onClick={() => onOrderService(service)}
-                    aria-label={`Заказать ${service.title}`}
-                    className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    disabled={!isTributeTestService(service)}
+                    aria-label={isTributeTestService(service) ? `Заказать ${service.title}` : `Оформление ${service.title} недоступно: оплата не подключена`}
+                    className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-zinc-900 rounded-xl hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:bg-zinc-400 disabled:cursor-not-allowed"
                   >
-                    Заказать
+                    {isTributeTestService(service) ? 'Заказать' : 'Оплата не подключена'}
                   </button>
                 </div>
               </article>

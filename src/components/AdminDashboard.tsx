@@ -112,8 +112,9 @@ export function AdminDashboard({
     } else if (event === 'crm:log') {
       const entry = payload as CrmLogEntry;
       setData((prev) => {
-        if (!prev || prev.crmLogs.some((l) => l.id === entry.id)) return prev;
-        return { ...prev, crmLogs: [entry, ...prev.crmLogs].slice(0, 50) };
+        if (!prev) return prev;
+        const exists = prev.crmLogs.some((l) => l.id === entry.id);
+        return { ...prev, crmLogs: exists ? prev.crmLogs.map((l) => l.id === entry.id ? entry : l) : [entry, ...prev.crmLogs] };
       });
     } else if (event === 'broadcast:new') {
       const brd = payload as BroadcastNotification;
@@ -213,6 +214,8 @@ export function AdminDashboard({
         <AdminCrmOrders
           orders={data.orders}
           crmLogs={data.crmLogs}
+          telegramNoticeCounts={data.telegramNoticeCounts}
+          onRetryNotice={async (id) => { await api.retryTelegramNotice(adminToken, id); setData(await api.fetchAdminDashboard(adminToken)); }}
           crmWebhookUrl={data.crmWebhookUrl}
           onUpdateOrder={async (orderId, payload: { status?: OrderStatus; deliveryNote?: string; deliveryUrl?: string }) => {
             const res = await api.updateAdminOrder(adminToken, orderId, payload);
@@ -224,6 +227,23 @@ export function AdminDashboard({
                   }
                 : prev
             );
+          }}
+          onDeliverMedia={async (orderId, kind, file) => {
+            try {
+              const { attemptId } = await api.prepareDelivery(adminToken, orderId);
+              const res = await api.deliverMedia(adminToken, orderId, kind, file, attemptId);
+              if (!res.ok) throw new Error(res.error || 'Статус отправки неизвестен. Проверьте чат покупателя.');
+            } finally {
+              try { setData(await api.fetchAdminDashboard(adminToken)); } catch { /* reload manually */ }
+            }
+          }}
+          onReviewDelivery={async (orderId, decision) => {
+            await api.reviewDelivery(adminToken, orderId, decision);
+            setData(await api.fetchAdminDashboard(adminToken));
+          }}
+          onConfirmTribute={async (orderId, purchaseId) => {
+            const res = await api.confirmTributePayment(adminToken, orderId, purchaseId);
+            setData(prev => prev ? { ...prev, orders: prev.orders.map(o => o.id === res.order.id ? res.order : o) } : prev);
           }}
           onSaveWebhook={async (url) => {
             const res = await api.saveCrmSettings(adminToken, url);
@@ -320,6 +340,7 @@ export function AdminDashboard({
           telegramUsersCount={data.telegramUsersCount}
           paymentConfig={data.paymentConfig}
           telegramConfig={data.telegramConfig}
+          onCheckTribute={() => api.checkTributeProduct(adminToken)}
           onSendBroadcast={async (payload) => {
             const res = await api.sendBroadcast(adminToken, payload);
             setData((prev) =>

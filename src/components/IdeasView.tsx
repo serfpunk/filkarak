@@ -26,7 +26,6 @@ export function IdeasView({
   ideas,
   onSubmitIdea,
   onRespondToIdea,
-  paymentsDeferred = false,
 }: IdeasViewProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -86,6 +85,7 @@ export function IdeasView({
               Опишите задачу для автора и укажите бюджет. Автор может одобрить вашу сумму,
               отклонить заявку или предложить свою встречную цену.
             </p>
+            <p className="text-sm text-amber-800 mt-2">Отправить идею можно, но оформление и оплата заказа по идее пока недоступны.</p>
           </div>
 
           {error && (
@@ -246,7 +246,7 @@ export function IdeasView({
                           className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
                         >
                           <Check className="w-4 h-4" />
-                          {paymentsDeferred ? 'Согласиться и оформить' : 'Согласиться и оплатить'}{' '}
+                          Согласиться с ценой{' '}
                           {formatRub(idea.counterPriceRub)}
                         </button>
 
@@ -260,6 +260,7 @@ export function IdeasView({
                           Отклонить цену
                         </button>
                       </div>
+                      <p className="text-xs text-amber-900">Согласие не создаёт заказ и не списывает деньги. Оформление пока недоступно.</p>
                     </div>
                   )}
 
@@ -267,23 +268,12 @@ export function IdeasView({
                   {(idea.status === 'approved' || idea.status === 'counter_accepted') && (
                     <div className="flex items-center justify-between gap-4 pt-1 border-t border-zinc-100">
                       <span className="text-xs text-zinc-600">
-                        {paymentsDeferred
-                          ? 'После оформления запустится таймер выполнения на 3 дня'
-                          : 'После оплаты запустится таймер выполнения на 3 дня'}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busyIdeaId === idea.id}
-                        onClick={() => handleAction(idea.id, 'pay_approved')}
-                        className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-700 rounded-xl hover:bg-blue-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {paymentsDeferred ? 'Оформить' : 'Оплатить'}{' '}
-                        {formatRub(
+                        Согласованная цена: {formatRub(
                           idea.status === 'counter_accepted' && idea.counterPriceRub
                             ? idea.counterPriceRub
                             : idea.proposedPriceRub
-                        )}
-                      </button>
+                        )}. Оформление заказа временно недоступно: оплата пока не подключена.
+                      </span>
                     </div>
                   )}
                 </article>
