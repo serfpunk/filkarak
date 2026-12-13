@@ -98,6 +98,21 @@ async function startServer(): Promise<void> {
         const event = req.body;
         if (!event || typeof event !== 'object' || typeof event.name !== 'string') {
           console.warn('TRIBUTE_DIAG invalid_event_name');
+          // Only fixed allowlisted field names and coarse types; never field values.
+          const object = event && typeof event === 'object' ? event : {};
+          const fields = ['name', 'event', 'event_type', 'type', 'payload', 'data', 'message', 'test', 'created_at', 'sent_at'];
+          const typeOf = (key: string): string => {
+            if (!Object.prototype.hasOwnProperty.call(object, key)) return 'absent';
+            const value = object[key];
+            if (value === null) return 'null';
+            if (Array.isArray(value)) return 'array';
+            const type = typeof value;
+            return ['string', 'number', 'boolean', 'object'].includes(type) ? type : 'other';
+          };
+          const testWords = ['test', 'ping', 'webhook_test', 'test_webhook', 'webhook.test'];
+          const testMarker = ['event', 'event_type', 'type', 'message'].some(key =>
+            typeof object[key] === 'string' && testWords.includes(object[key].trim().toLowerCase()));
+          console.warn(`TRIBUTE_SHAPE ${fields.map(key => `${key}:${typeOf(key)}`).join(' ')} test_marker:${testMarker}`);
         } else {
           const p = event.payload;
           const validId = (v: unknown): boolean =>
