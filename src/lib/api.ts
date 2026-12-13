@@ -47,6 +47,7 @@ export interface AdminDashboardPayload {
   messages: ChatMessage[];
   broadcasts: BroadcastNotification[];
   crmLogs: CrmLogEntry[];
+  telegramNoticeCounts: { pending: number; failed: number; adminsConfigured: boolean; failedNotices: Array<{id: string; chatId: string}> };
   crmWebhookUrl: string;
   telegramUsersCount: number;
   telegramUsers: {
@@ -240,8 +241,26 @@ export const api = {
       body: JSON.stringify({ password }),
     }),
 
+  checkTributeProduct: (token: string) =>
+    apiRequest<{ kind: 'found' | 'not_found' | 'unavailable' | 'not_configured'; id?: string; name?: string; acceptsCards?: boolean | null; configured?: boolean; truncated?: boolean }>('/api/admin/tribute/check-product', { method: 'POST' }, token),
+
+  retryTelegramNotice: (token: string, id: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/notifications/${encodeURIComponent(id)}/retry`, { method: 'POST' }, token),
+
   fetchAdminDashboard: (token: string) =>
     apiRequest<AdminDashboardPayload>('/api/admin/dashboard', { method: 'GET' }, token),
+
+  prepareDelivery: (token: string, orderId: string) =>
+    apiRequest<{ attemptId: string }>(`/api/admin/orders/${encodeURIComponent(orderId)}/prepare-delivery`, { method: 'POST' }, token),
+  deliverMedia: (token: string, orderId: string, kind: 'photo' | 'video' | 'video_note', file: File, attemptId: string) =>
+    apiRequest<{ ok: boolean; order?: Order; error?: string }>(`/api/admin/orders/${encodeURIComponent(orderId)}/deliver-media`,
+      { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream', 'x-delivery-kind': kind, 'x-delivery-attempt': attemptId } }, token),
+  reviewDelivery: (token: string, orderId: string, decision: 'received' | 'not_received') =>
+    apiRequest<{ order: Order }>(`/api/admin/orders/${encodeURIComponent(orderId)}/review-delivery`, { method: 'POST', body: JSON.stringify({ decision }) }, token),
+
+  confirmTributePayment: (token: string, orderId: string, purchaseId: string) =>
+    apiRequest<{ order: Order }>(`/api/admin/orders/${encodeURIComponent(orderId)}/confirm-tribute`,
+      { method: 'POST', body: JSON.stringify({ purchaseId }) }, token),
 
   updateAdminOrder: (
     token: string,
