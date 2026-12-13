@@ -36,7 +36,14 @@ import {
   dispatchCrmEvent,
   validateExternalWebhookUrl,
 } from './server/crmDispatcher';
-import { databaseRequest, initializeDatabase, getStore, saveStore } from './server/store';
+import { afterCommit, databaseRequest, initializeDatabase, getStore, saveStore, enqueueTelegramNotice, getTelegramNoticeCounts, retryFailedTelegramNotice, cancelPendingPaymentNotice, getDatabasePool } from './server/store';
+import { startTelegramOutbox } from './server/telegramOutbox';
+import { formatTributeReportedAmount, parseTributeWebhook } from './server/tributeWebhook';
+import { lookupTributeProduct } from './server/tributeProducts';
+import { validateTributeManualMatch } from './server/tributeMatch';
+import { sendTelegramDelivery, validateDeliveryFile, type DeliveryKind } from './server/telegramDelivery';
+import { canUseDeliveryAttempt, eligibleForDelivery, unresolvedDelivery } from './server/deliverySafety';
+import { isTributeTestService, TRIBUTE_TEST_URL } from './src/lib/tributeTest';
 import {
   getTelegramBotConfig,
   handleTelegramWebhookUpdate,
@@ -47,11 +54,20 @@ import {
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const paymentConfig = { mode: 'disabled' as const };
+// Volatile single-use permits are created only after the reservation is committed.
+const deliveryPermits = new Map<string, number>();
 
 async function startServer(): Promise<void> {
   await initializeDatabase();
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.url === '/api/tribute/webhook') (req as any).tributeRawBody = Buffer.from(buf); } }));
+  app.use('/api/admin/orders/:id/deliver-media', requireAdminAuth, express.raw({ type: 'application/octet-stream', limit: '20mb' }));
+  // Network diagnostics run outside the database transaction, only on an admin's request.
+  app.post('/api/admin/tribute/check-product', requireAdminAuth, async (_req, res) => {
+    const result = await lookupTributeProduct(process.env.TRIBUTE_API_KEY?.trim() || '', process.env.TRIBUTE_PRODUCT_ID?.trim() || '', TRIBUTE_TEST_URL);
+    res.set('Cache-Control', 'no-store');
+    res.json(result);
+  });
   app.use('/api', databaseRequest);
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -60,6 +76,42 @@ async function startServer(): Promise<void> {
   app.use(['/api/bootstrap', '/api/orders', '/api/ideas', '/api/chat/messages'], (req, res, next) => {
     try { (req as any).customer = resolveCustomerFromRequest(req); next(); }
     catch { res.status(401).json({ error: 'Откройте приложение через Telegram. Данные входа недействительны или устарели.' }); }
+  });
+
+  // Verified Tribute events are recorded for review, never treated as an order match here.
+  app.post('/api/tribute/webhook', async (req, res) => {
+    const result = parseTributeWebhook((req as any).tributeRawBody, req.get('trbt-signature'),
+      process.env.TRIBUTE_API_KEY?.trim() || '', process.env.TRIBUTE_PRODUCT_ID?.trim() || '');
+    if (result.kind === 'error') { res.status(result.status).json({ error: 'Webhook not accepted' }); return; }
+    if (result.kind === 'ignored') { res.json({ status: 'ignored' }); return; }
+    const purchase = result.purchase;
+    const store = getStore();
+    const eventId = `tribute-${result.kind}-${purchase.purchaseId}`;
+    if (store.crmLogs.some(log => log.id === eventId)) { res.json({ status: 'duplicate' }); return; }
+    const isRefund = result.kind === 'refund';
+    const summary = `Tribute: ${isRefund ? 'возврат' : 'покупка'} ${purchase.purchaseId}; товар ${purchase.productId}; Telegram ID: ${purchase.telegramUserId || 'не передан'}; amount по вебхуку: ${formatTributeReportedAmount(purchase.amount, purchase.currency)} (исходное значение: ${purchase.amount}); итоговую оплату сверьте в Tribute.`;
+    const log = { id: eventId, event: isRefund ? 'tribute.refunded' : 'tribute.purchase_unmatched', summary,
+      webhookStatus: 'not_configured' as const, createdAt: new Date().toISOString() };
+    store.crmLogs.unshift(log);
+    const matchedOrder = isRefund ? store.orders.find(o => o.paymentId === `tribute:${purchase.purchaseId}`) : undefined;
+    if (matchedOrder) {
+      matchedOrder.paymentStatus = 'refunded';
+      broadcastToUserAndAdmins(matchedOrder.userId, 'order:updated', matchedOrder);
+    }
+    saveStore(store);
+    broadcastToAdmins('crm:log', log);
+    const chatIds = [...new Set((process.env.TRIBUTE_ADMIN_CHAT_IDS || '').split(',').map(v => v.trim()).filter(v => /^-?[1-9]\d*$/.test(v)))];
+    try {
+      if (matchedOrder) await cancelPendingPaymentNotice(purchase.purchaseId);
+      const label = isRefund ? 'возврат' : 'покупка';
+      for (const chatId of chatIds) {
+        await enqueueTelegramNotice(`${eventId}:admin:${chatId}`, chatId, `Tribute: получено уведомление: ${label} <b>${purchase.purchaseId}</b>. Сверьте данные в админке.`);
+      }
+      if (matchedOrder?.telegramChatId) {
+        await enqueueTelegramNotice(`${eventId}:customer`, matchedOrder.telegramChatId, `Получено уведомление о возврате по заказу <b>${escapeTelegramHtml(matchedOrder.id)}</b>. Свяжитесь с поддержкой.`);
+      }
+    } catch { res.status(503).json({ error: 'Не удалось сохранить уведомление' }); return; }
+    res.json({ status: isRefund ? 'refund_recorded' : 'recorded_unmatched' });
   });
 
   // Public & Customer Mini App Bootstrap
@@ -116,6 +168,15 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const isTribute = isTributeTestService(service);
+      if (!isTribute) {
+        res.status(409).json({ error: 'Оформление этой услуги временно недоступно: оплата пока не подключена.' });
+        return;
+      }
+      if (store.orders.some(o => o.userId === customer.userId && o.serviceId === service.id && o.paymentStatus === 'awaiting_confirmation' && o.status === 'awaiting_payment')) {
+        res.status(409).json({ error: 'У вас уже есть заказ, ожидающий проверки оплаты. Откройте «Мои заказы» или обратитесь в поддержку.' });
+        return;
+      }
       const orderId = `ORD-${crypto.randomUUID()}`;
       const now = new Date().toISOString();
       const newOrder: Order = {
@@ -128,16 +189,18 @@ async function startServer(): Promise<void> {
         title: service.title,
         customInstructions: validation.data.customInstructions,
         amountRub: service.priceRub,
-        status: 'in_progress',
-        paymentStatus: 'not_requested',
-        executionDays: service.executionDays,
-        acceptedAt: now,
-        deadlineAt: calculateDeadlineIso(now, service.executionDays),
+        status: 'awaiting_payment',
+        paymentStatus: 'awaiting_confirmation',
+        executionDays: 2,
+        paymentConfirmationUrl: TRIBUTE_TEST_URL,
         createdAt: now,
       };
 
       store.orders.unshift(newOrder);
       saveStore(store);
+      const ids = [...new Set((process.env.TRIBUTE_ADMIN_CHAT_IDS || '').split(',').map(v => v.trim()).filter(v => /^-?[1-9]\d*$/.test(v)))];
+      for (const chatId of ids) await enqueueTelegramNotice(`order-created:${orderId}:${chatId}`, chatId,
+        `Новый заказ <b>${escapeTelegramHtml(orderId)}</b>. Оплата ещё не подтверждена. Проверьте заказ в админке.`);
 
       broadcastToUserAndAdmins(customer.userId, 'order:created', newOrder);
       await dispatchCrmEvent({
@@ -201,9 +264,8 @@ async function startServer(): Promise<void> {
   app.post('/api/ideas/:id/respond-counter', async (req, res) => {
     try {
       const customer = (req as any).customer as ReturnType<typeof resolveCustomerFromRequest>;
-      const { action, paymentMethod } = req.body as {
+      const { action } = req.body as {
         action?: 'accept' | 'decline' | 'pay_approved';
-        paymentMethod?: PaymentMethodType;
       };
 
       const store = getStore();
@@ -238,61 +300,26 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      if (action === 'accept' || action === 'pay_approved') {
-        if (idea.status === 'counter_offered') {
-          if (!canTransitionIdeaStatus(idea.status, 'counter_accepted')) {
-            res.status(400).json({ error: 'Недопустимый переход статуса' });
-            return;
-          }
-          idea.status = 'counter_accepted';
-          idea.updatedAt = new Date().toISOString();
-        } else if (idea.status !== 'approved' && idea.status !== 'counter_accepted') {
-          res.status(400).json({ error: 'Идея ещё не одобрена для оплаты' });
+      if (action === 'pay_approved') {
+        res.status(409).json({ error: 'Оформление заказа по идее временно недоступно: оплата пока не подключена.' });
+        return;
+      }
+      if (action === 'accept') {
+        if (idea.status !== 'counter_offered' || !canTransitionIdeaStatus(idea.status, 'counter_accepted')) {
+          res.status(400).json({ error: 'Сейчас нельзя принять эту цену.' });
           return;
         }
-
-        if (idea.linkedOrderId) {
-          res.status(409).json({ error: 'По этой идее заказ уже создан' }); return;
-        }
-        const finalPriceRub = idea.counterPriceRub && idea.status === 'counter_accepted'
-          ? idea.counterPriceRub : idea.proposedPriceRub;
-        const orderId = `ORD-${crypto.randomUUID()}`;
-        const now = new Date().toISOString();
-        const newOrder: Order = {
-          id: orderId,
-          userId: customer.userId,
-          userName: customer.userName,
-          telegramUsername: customer.telegramUsername,
-          telegramChatId: customer.telegramChatId,
-          ideaId: idea.id,
-          title: `Идея: ${idea.title}`,
-          customInstructions: idea.description,
-          amountRub: finalPriceRub,
-          status: 'in_progress',
-          paymentStatus: 'not_requested',
-          executionDays: ORDER_EXECUTION_DAYS,
-          acceptedAt: now,
-          deadlineAt: calculateDeadlineIso(now, ORDER_EXECUTION_DAYS),
-          createdAt: now,
-        };
-
-        idea.linkedOrderId = newOrder.id;
-        idea.status = 'ordered';
-        store.orders.unshift(newOrder);
+        idea.status = 'counter_accepted';
+        idea.updatedAt = new Date().toISOString();
         saveStore(store);
-
         broadcastToUserAndAdmins(customer.userId, 'idea:updated', idea);
-        broadcastToUserAndAdmins(customer.userId, 'order:created', newOrder);
-
         await dispatchCrmEvent({
-          event: 'idea.checkout_started',
+          event: 'idea.counter_accepted',
           ideaId: idea.id,
-          orderId: newOrder.id,
-          summary: `Покупатель принял цену ${finalPriceRub} ₽ по идее ${idea.id}, создан заказ ${newOrder.id}`,
-          data: { idea, order: newOrder },
+          summary: `Покупатель принял встречную цену по идее ${idea.id}. Оформление заказа пока недоступно.`,
+          data: idea,
         });
-
-        res.json({ idea, order: newOrder, paymentMode: 'disabled' });
+        res.json({ idea });
         return;
       }
 
@@ -368,8 +395,10 @@ async function startServer(): Promise<void> {
   });
 
   // Protected Admin CRM & CMS Routes
-  app.get('/api/admin/dashboard', requireAdminAuth, (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdminAuth, async (_req, res) => {
     const store = getStore();
+    let telegramNoticeCounts;
+    try { telegramNoticeCounts = await getTelegramNoticeCounts(); } catch { res.status(503).json({ error: 'Не удалось загрузить очередь уведомлений' }); return; }
     res.json({
       creatorProfile: store.creatorProfile,
       services: store.services,
@@ -383,7 +412,116 @@ async function startServer(): Promise<void> {
       telegramUsers: store.telegramUsers,
       paymentConfig: paymentConfig,
       telegramConfig: getTelegramBotConfig(),
+      telegramNoticeCounts: { ...telegramNoticeCounts, adminsConfigured: Boolean((process.env.TRIBUTE_ADMIN_CHAT_IDS || '').split(',').some(v => /^-?[1-9]\d*$/.test(v.trim()))) },
     });
+  });
+
+  app.post('/api/admin/notifications/:id/retry', requireAdminAuth, async (req, res) => {
+    try {
+      if (!(await retryFailedTelegramNotice(req.params.id))) { res.status(409).json({ error: 'Уведомление не найдено или уже обрабатывается.' }); return; }
+      res.json({ ok: true });
+    } catch { res.status(503).json({ error: 'Не удалось повторить отправку.' }); }
+  });
+
+  // An authenticated admin confirms the customer and payment in Tribute before matching.
+  app.post('/api/admin/orders/:id/confirm-tribute', requireAdminAuth, async (req, res) => {
+    const purchaseId = typeof req.body?.purchaseId === 'string' ? req.body.purchaseId.trim() : '';
+    const store = getStore();
+    const order = store.orders.find(o => o.id === req.params.id);
+    if (!order) { res.status(404).json({ error: 'Заказ не найден' }); return; }
+    const error = validateTributeManualMatch(order, store.orders, store.crmLogs, purchaseId);
+    if (error) { res.status(409).json({ error }); return; }
+    const now = new Date().toISOString();
+    order.paymentId = `tribute:${purchaseId}`;
+    order.paymentStatus = 'paid';
+    order.status = 'in_progress';
+    order.paidAt = now;
+    order.acceptedAt = now;
+    order.deadlineAt = calculateDeadlineIso(now, order.executionDays || 2);
+    const log = store.crmLogs.find(l => l.id === `tribute-purchase-${purchaseId}`)!;
+    log.orderId = order.id;
+    log.event = 'tribute.purchase_matched';
+    log.summary += ` Привязана администратором к заказу ${order.id}.`;
+    saveStore(store);
+    broadcastToAdmins('crm:log', log);
+    broadcastToUserAndAdmins(order.userId, 'order:updated', order);
+    if (order.telegramChatId) {
+      try { await enqueueTelegramNotice(`tribute-purchase-${purchaseId}:customer`, order.telegramChatId, `Оплата заказа <b>${escapeTelegramHtml(order.id)}</b> подтверждена. Фил приступит к выполнению; срок — до ${order.executionDays || 2} дней.`); }
+      catch { res.status(503).json({ error: 'Не удалось сохранить уведомление' }); return; }
+    }
+    res.json({ order });
+  });
+
+  // Reserve a durable attempt before making any irreversible Telegram API call.
+  app.post('/api/admin/orders/:id/prepare-delivery', requireAdminAuth, (req, res) => {
+    const store = getStore();
+    const order = store.orders.find(o => o.id === req.params.id);
+    if (!order) { res.status(404).json({ error: 'Заказ не найден' }); return; }
+    if (!eligibleForDelivery(order)) { res.status(409).json({ error: 'Заказ не готов к выдаче.' }); return; }
+    if (!order.telegramChatId || !process.env.TELEGRAM_BOT_TOKEN?.trim()) { res.status(409).json({ error: 'Нет чата покупателя или не настроен бот.' }); return; }
+    if (unresolvedDelivery(store.crmLogs, order.id)) { res.status(409).json({ error: 'Предыдущую отправку нужно проверить перед повторной попыткой.' }); return; }
+    for (const [id, expiresAt] of deliveryPermits) if (expiresAt <= Date.now()) deliveryPermits.delete(id);
+    const attemptId = `delivery-attempt-${crypto.randomUUID()}`;
+    const log = { id: attemptId, event: 'delivery.reserved', orderId: order.id,
+      summary: `Отправка результата по заказу ${order.id}: подготовлена попытка, ожидается проверка статуса.`,
+      webhookStatus: 'not_configured' as const, createdAt: new Date().toISOString() };
+    store.crmLogs.unshift(log); saveStore(store);
+    afterCommit(() => { deliveryPermits.set(attemptId, Date.now() + 15 * 60 * 1000); });
+    res.json({ attemptId });
+  });
+
+  app.post('/api/admin/orders/:id/deliver-media', requireAdminAuth, async (req, res) => {
+    const attemptId = String(req.get('x-delivery-attempt') || '');
+    const store = getStore();
+    const order = store.orders.find(o => o.id === req.params.id);
+    const log = store.crmLogs.find(l => l.id === attemptId);
+    if (!order) { res.status(404).json({ error: 'Заказ не найден' }); return; }
+    if (!canUseDeliveryAttempt(log, order.id, deliveryPermits.get(attemptId), Date.now())) {
+      res.status(409).json({ error: 'Отправка заблокирована. Проверьте статус предыдущей попытки в чате покупателя.' }); return;
+    }
+    deliveryPermits.delete(attemptId);
+    const stop = (message: string) => {
+      log!.event = 'delivery.rejected'; log!.summary = `Выдача ${order.id} остановлена: ${message}`;
+      saveStore(store); res.json({ ok: false, error: message });
+    };
+    if (!eligibleForDelivery(order) || !order.telegramChatId) { stop('Заказ не готов к выдаче или отсутствует чат клиента.'); return; }
+    const kind = String(req.get('x-delivery-kind') || '');
+    const error = validateDeliveryFile(kind, req.body);
+    if (error) { stop(error); return; }
+    const result = await sendTelegramDelivery(process.env.TELEGRAM_BOT_TOKEN?.trim() || '', order.telegramChatId,
+      kind as DeliveryKind, req.body as Buffer, order.id);
+    if (result !== 'sent') {
+      log!.event = result === 'unknown' ? 'delivery.uncertain' : 'delivery.rejected';
+      log!.summary = result === 'unknown' ? `Статус выдачи ${order.id} неизвестен. Нужна ручная проверка.` : `Telegram отклонил выдачу ${order.id}.`;
+      saveStore(store);
+      res.json({ ok: false, error: result === 'unknown'
+        ? 'Статус отправки неизвестен. Сначала проверьте чат покупателя: автоматический повтор заблокирован.'
+        : 'Telegram не принял файл. Проверьте формат и что покупатель запустил бота.' });
+      return;
+    }
+    order.status = 'completed'; order.completedAt = new Date().toISOString();
+    order.deliveryNote = 'Результат отправлен в чат Telegram.';
+    log!.event = 'delivery.sent'; log!.summary = `Результат заказа ${order.id} отправлен в Telegram.`;
+    saveStore(store); broadcastToUserAndAdmins(order.userId, 'order:updated', order);
+    res.json({ ok: true, order });
+  });
+
+  app.post('/api/admin/orders/:id/review-delivery', requireAdminAuth, (req, res) => {
+    const store = getStore(); const order = store.orders.find(o => o.id === req.params.id);
+    if (!order) { res.status(404).json({ error: 'Заказ не найден' }); return; }
+    const log = unresolvedDelivery(store.crmLogs, order.id);
+    const decision = req.body?.decision;
+    if (!log || (decision !== 'received' && decision !== 'not_received')) { res.status(409).json({ error: 'Нет ожидающей проверки отправки.' }); return; }
+    if (decision === 'received' && !eligibleForDelivery(order)) { res.status(409).json({ error: 'Заказ нельзя завершить: проверьте его статус и оплату.' }); return; }
+    deliveryPermits.delete(log.id);
+    log.event = decision === 'received' ? 'delivery.manually_confirmed' : 'delivery.cleared';
+    log.summary = decision === 'received' ? `Администратор подтвердил получение результата по заказу ${order.id}.` : `Администратор проверил заказ ${order.id} и разрешил новую попытку отправки.`;
+    if (decision === 'received') {
+      order.status = 'completed'; order.completedAt = new Date().toISOString();
+      order.deliveryNote = 'Получение результата в Telegram подтверждено администратором.';
+      broadcastToUserAndAdmins(order.userId, 'order:updated', order);
+    }
+    saveStore(store); res.json({ order });
   });
 
   app.patch('/api/admin/orders/:id', requireAdminAuth, async (req, res) => {
@@ -401,6 +539,17 @@ async function startServer(): Promise<void> {
     }
 
     if (status && status !== order.status) {
+      if (status === 'completed' && order.paymentId?.startsWith('tribute:')) {
+        res.status(409).json({ error: 'Для заказа Tribute отправьте готовый файл через форму выдачи.' }); return;
+      }
+      if (order.paymentStatus === 'refunded' && status === 'completed') {
+        res.status(409).json({ error: 'Получено уведомление о возврате. Проверьте оплату перед выдачей заказа.' });
+        return;
+      }
+      if (order.paymentStatus === 'awaiting_confirmation' && status === 'in_progress') {
+        res.status(409).json({ error: 'Оплата Tribute ещё не подтверждена. Проверьте платёж перед обработкой.' });
+        return;
+      }
       if (!canTransitionOrderStatus(order.status, status)) {
         res.status(400).json({ error: 'Недопустимый переход статуса заказа' });
         return;
@@ -768,6 +917,7 @@ async function startServer(): Promise<void> {
 
   server.listen(PORT, HOST, () => {
     console.log(`CreatorHub server listening on http://${HOST}:${PORT}`);
+    startTelegramOutbox(getDatabasePool());
     if (process.env.TELEGRAM_SETUP !== 'false') void setupTelegramBot();
   });
 }
