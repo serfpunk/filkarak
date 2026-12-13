@@ -56,7 +56,7 @@ export interface Order {
   customInstructions: string;
   amountRub: number;
   paymentMethod?: PaymentMethodType;
-  paymentStatus?: 'not_requested';
+  paymentStatus?: 'not_requested' | 'awaiting_confirmation' | 'paid' | 'refunded';
   acceptedAt?: string;
   executionDays?: number;
   paymentId?: string;
@@ -430,7 +430,7 @@ export function getIdeaStatusLabel(status: IdeaStatus): string {
     approved: 'Одобрено автором',
     rejected: 'Отклонено',
     counter_offered: 'Встречная цена автора',
-    counter_accepted: 'Цена принята, ждёт оплаты',
+    counter_accepted: 'Цена согласована',
     counter_declined: 'Покупатель отклонил цену',
     paid: 'Оплачено и в работе',
     ordered: 'Оформлено без оплаты',
