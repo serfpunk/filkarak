@@ -100,7 +100,10 @@ async function startServer(): Promise<void> {
           console.warn('TRIBUTE_DIAG invalid_event_name');
           // Only fixed allowlisted field names and coarse types; never field values.
           const object = event && typeof event === 'object' ? event : {};
-          const fields = ['name', 'event', 'event_type', 'type', 'payload', 'data', 'message', 'test', 'created_at', 'sent_at'];
+          const fields = ['name', 'event', 'event_type', 'type', 'payload', 'data', 'message', 'test', 'created_at', 'sent_at', 'status', 'event_name', 'eventName', 'action', 'code', 'timestamp', 'ping', 'webhook', 'result', 'success', 'text', 'description'];
+          const rootKind = event === null ? 'null' : Array.isArray(event) ? 'array' : typeof event;
+          const keyCount = Object.keys(object).length;
+          console.warn(`TRIBUTE_ROOT kind:${rootKind} keys:${keyCount > 10 ? '11+' : keyCount}`);
           const typeOf = (key: string): string => {
             if (!Object.prototype.hasOwnProperty.call(object, key)) return 'absent';
             const value = object[key];
