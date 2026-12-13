@@ -16,6 +16,7 @@ interface AdminBroadcastsAndSetupProps {
     botTokenConfigured: boolean;
     appUrl: string;
   };
+  onCheckTribute: () => Promise<{ kind: 'found' | 'not_found' | 'unavailable' | 'not_configured'; id?: string; name?: string; acceptsCards?: boolean | null; configured?: boolean; truncated?: boolean }>;
   onSendBroadcast: (payload: {
     title: string;
     message: string;
@@ -30,6 +31,7 @@ export function AdminBroadcastsAndSetup({
   telegramUsersCount,
   paymentConfig,
   telegramConfig,
+  onCheckTribute,
   onSendBroadcast,
 }: AdminBroadcastsAndSetupProps) {
   const [title, setTitle] = useState('');
@@ -38,6 +40,8 @@ export function AdminBroadcastsAndSetup({
   const [buttonText, setButtonText] = useState('Открыть каталог');
   const [sending, setSending] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [tributeCheck, setTributeCheck] = useState('');
+  const [checkingTribute, setCheckingTribute] = useState(false);
 
 
   const handleBroadcast = async (e: React.FormEvent) => {
@@ -191,7 +195,23 @@ export function AdminBroadcastsAndSetup({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border bg-white p-5 space-y-2"><h2 className="font-bold">Оплата</h2><p className="text-sm">Оплата отключена. Заказы оформляются без списания средств. Lava.ru можно подключить отдельно позже; сейчас интеграция отсутствует.</p></div>
+      <div className="rounded-2xl border bg-white p-5 space-y-2">
+        <h2 className="font-bold">Тестовый товар Tribute</h2>
+        <p className="text-sm">Ссылка на один тестовый товар настроена в приложении. Для работы также нужны API-ключ, числовой ID товара, адрес вебхука и Telegram ID администраторов. Остальные услуги не подключены к оплате.</p>
+        <p className="text-sm">Проверка ищет товар в аккаунте по ссылке. Она не выполняет покупку и не показывает API-ключ.</p>
+        <button type="button" disabled={checkingTribute} className="rounded-xl bg-zinc-900 px-3 py-2 text-sm text-white disabled:opacity-50" onClick={async () => {
+          setCheckingTribute(true); setTributeCheck('');
+          try {
+            const r = await onCheckTribute();
+            if (r.kind === 'not_configured') setTributeCheck('API-ключ Tribute не настроен на сервере.');
+            else if (r.kind === 'unavailable') setTributeCheck('Не удалось получить данные Tribute. Проверьте ключ и доступность сервиса.');
+            else if (r.kind === 'not_found') setTributeCheck(r.truncated ? 'Товар не найден в первых 300 товарах на заказ. Проверьте аккаунт и ссылку.' : 'Товар по заданной ссылке не найден. Проверьте аккаунт и ссылку.');
+            else setTributeCheck(`Найден: ${r.name}. Числовой ID: ${r.id}. ${r.configured ? 'ID совпадает с настройкой сервера.' : 'Укажите этот ID как TRIBUTE_PRODUCT_ID на сервере.'} ${r.acceptsCards === true ? 'Карты включены.' : r.acceptsCards === false ? 'Карты отключены — проверьте настройки Tribute.' : 'Доступность оплаты картой проверьте в Tribute.'}`);
+          } catch { setTributeCheck('Не удалось выполнить проверку.'); }
+          finally { setCheckingTribute(false); }
+        }}>Проверить товар в Tribute</button>
+        {tributeCheck && <p role="status" className="text-sm">{tributeCheck}</p>}
+      </div>
       <div className="rounded-2xl border bg-white p-5 space-y-2"><h2 className="font-bold">Telegram Mini App</h2><p className="text-sm">Токен бота: {telegramConfig.botTokenConfigured ? 'задан' : 'не задан'}. Публичный адрес: {telegramConfig.appUrl}.</p><p className="text-sm">Настройте TELEGRAM_BOT_TOKEN, APP_URL и TELEGRAM_WEBHOOK_SECRET на сервере. См. README.</p></div>
     </div>
   );

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, Link2 } from 'lucide-react';
+import { unmatchedTributePurchases } from '../../lib/tributeTest';
+import { validateDeliverySize } from '../../lib/deliverySize';
 import {
   CrmLogEntry,
   formatRub,
@@ -12,25 +14,38 @@ import {
 interface AdminCrmOrdersProps {
   orders: Order[];
   crmLogs: CrmLogEntry[];
+  telegramNoticeCounts: { pending: number; failed: number; adminsConfigured: boolean; failedNotices: Array<{id: string; chatId: string}> };
+  onRetryNotice: (id: string) => Promise<void>;
   crmWebhookUrl: string;
   onUpdateOrder: (
     orderId: string,
     payload: { status?: OrderStatus; deliveryNote?: string; deliveryUrl?: string }
   ) => Promise<void>;
   onSaveWebhook: (url: string) => Promise<void>;
+  onConfirmTribute: (orderId: string, purchaseId: string) => Promise<void>;
+  onDeliverMedia: (orderId: string, kind: 'photo' | 'video' | 'video_note', file: File) => Promise<void>;
+  onReviewDelivery: (orderId: string, decision: 'received' | 'not_received') => Promise<void>;
 }
 
 export function AdminCrmOrders({
   orders,
   crmLogs,
+  telegramNoticeCounts,
+  onRetryNotice,
   crmWebhookUrl,
   onUpdateOrder,
   onSaveWebhook,
+  onConfirmTribute,
+  onDeliverMedia,
+  onReviewDelivery,
 }: AdminCrmOrdersProps) {
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [deliveryNote, setDeliveryNote] = useState('');
   const [deliveryUrl, setDeliveryUrl] = useState('');
+  const [tributePurchaseId, setTributePurchaseId] = useState('');
+  const [deliveryKind, setDeliveryKind] = useState<'photo' | 'video' | 'video_note'>('photo');
+  const [deliveryFile, setDeliveryFile] = useState<File | null>(null);
   const [webhookInput, setWebhookInput] = useState(crmWebhookUrl);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -47,11 +62,16 @@ export function AdminCrmOrders({
 
   const filtered = filter === 'all' ? orders : orders.filter((o) => o.status === filter);
   const selectedOrder = orders.find((o) => o.id === selectedOrderId) || null;
+  const pendingDelivery = selectedOrder ? crmLogs.find(l => l.orderId === selectedOrder.id && (l.event === 'delivery.reserved' || l.event === 'delivery.uncertain')) : undefined;
+  const unlinkedPurchases = unmatchedTributePurchases(crmLogs);
 
   const openEditor = (order: Order) => {
     setSelectedOrderId(order.id);
     setDeliveryNote(order.deliveryNote || '');
     setDeliveryUrl(order.deliveryUrl || '');
+    setTributePurchaseId('');
+    setDeliveryFile(null);
+    setDeliveryKind('photo');
     setFeedback('');
   };
 
@@ -116,6 +136,18 @@ export function AdminCrmOrders({
 
   return (
     <div className="space-y-6">
+      <div className="rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-700">
+        Уведомления об оплате и возврате: ожидают отправки — {telegramNoticeCounts.pending}; отклонены Telegram — {telegramNoticeCounts.failed}. Данные обновляются при повторном открытии админки.
+        {!telegramNoticeCounts.adminsConfigured && <p className="mt-1 text-red-700">Не настроены Telegram ID администраторов: уведомления Филу и менеджеру не будут созданы.</p>}
+        {telegramNoticeCounts.failed > 0 && <p className="mt-1 text-red-700">Проверьте, что получатели запустили и не заблокировали бота. После этого повторите отправку.</p>}
+        {telegramNoticeCounts.failedNotices.map(notice => <div className="mt-2 flex flex-wrap items-center gap-2" key={notice.id}>
+          <span>Событие {notice.id}, Telegram ID {notice.chatId}</span>
+          <button type="button" className="rounded bg-zinc-900 px-2 py-1 text-white" onClick={async () => {
+            try { await onRetryNotice(notice.id); setFeedback('Уведомление добавлено в очередь.'); }
+            catch (e) { setFeedback(e instanceof Error ? e.message : 'Не удалось повторить отправку.'); }
+          }}>Повторить</button>
+        </div>)}
+      </div>
       {/* KPI strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="rounded-xl border border-zinc-200 bg-white p-4">
@@ -138,7 +170,7 @@ export function AdminCrmOrders({
         </div>
       </div>
 
-      {feedback && (
+      {feedback && !selectedOrder && (
         <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-900">
           {feedback}
         </div>
@@ -269,6 +301,8 @@ export function AdminCrmOrders({
             </button>
           </div>
 
+          {feedback && <p role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{feedback}</p>}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="crm-delivery-note" className="block text-xs font-medium text-zinc-700">
@@ -299,8 +333,74 @@ export function AdminCrmOrders({
             </div>
           </div>
 
+          {selectedOrder.paymentStatus === 'awaiting_confirmation' && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2 text-sm">
+              <p>Дождитесь события Tribute после оплаты и активации товара. Сверьте покупателя, товар, сумму и ID покупки в Tribute. Без проверки не подтверждайте заказ.</p>
+              <p>Покупатель может указать номер заказа в деталях Tribute. Используйте его только как подсказку: самостоятельно проверьте личность покупателя и оплату. Итоговая сумма в Tribute может отличаться от цены товара.</p>
+              <div className="rounded-lg border border-amber-200 bg-white p-2 space-y-2">
+                <p className="font-semibold">Покупки Tribute, ожидающие проверки</p>
+                <p>Это общий список, а не платежи этого покупателя. Перед выбором проверьте данные в Tribute.</p>
+                {unlinkedPurchases.length === 0 ? <p>Пока нет событий для проверки.</p> : <div className="max-h-48 overflow-y-auto space-y-2">
+                  {unlinkedPurchases.map(({ purchaseId, log }) => <div key={log.id} className="border-t pt-2">
+                    <p className="break-words">{log.summary}</p>
+                    <button type="button" className="text-blue-700 underline" onClick={() => setTributePurchaseId(purchaseId)}>Вставить ID {purchaseId}</button>
+                  </div>)}
+                </div>}
+              </div>
+              <label className="block">ID покупки Tribute<input value={tributePurchaseId} onChange={e => setTributePurchaseId(e.target.value)} inputMode="numeric" className="block w-full border rounded-xl p-2 mt-1" /></label>
+              <button type="button" disabled={busy || !tributePurchaseId.trim()} className="rounded-xl bg-blue-700 text-white p-2 disabled:opacity-50" onClick={async () => {
+                if (!window.confirm('Вы проверили в Tribute, что эта покупка принадлежит этому клиенту и оплачена?')) return;
+                setBusy(true); setFeedback('');
+                try { await onConfirmTribute(selectedOrder.id, tributePurchaseId.trim()); setSelectedOrderId(null); setFeedback('Оплата вручную сопоставлена с заказом'); }
+                catch (err) { setFeedback(err instanceof Error ? err.message : 'Ошибка сопоставления'); }
+                finally { setBusy(false); }
+              }}>Подтвердить проверенную оплату</button>
+            </div>
+          )}
+          {selectedOrder.paymentStatus === 'refunded' && <p className="text-red-700 text-sm">По оплате получено уведомление о возврате. Выдача заблокирована до проверки.</p>}
+          {selectedOrder.status === 'in_progress' && selectedOrder.paymentStatus === 'paid' && selectedOrder.paymentId?.startsWith('tribute:') && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 space-y-3 text-sm">
+              <p className="font-semibold">Отправить готовый результат клиенту в Telegram</p>
+              {pendingDelivery && <div className="rounded-xl border border-amber-400 bg-amber-50 p-3 space-y-2">
+                <p>Статус предыдущей отправки неизвестен. Проверьте чат покупателя и подтвердите, получил ли он файл. Автоматический повтор заблокирован.</p>
+                <div className="flex flex-wrap gap-2">{([['received', 'Клиент получил файл'], ['not_received', 'Файл не получен — разрешить повтор']] as const).map(([decision, label]) => <button key={decision} type="button" disabled={busy} className="rounded-lg border px-3 py-2" onClick={async () => {
+                  if (!window.confirm(decision === 'received' ? 'Вы точно проверили, что клиент получил именно этот файл?' : 'Вы точно проверили, что файл не дошёл? Повторная отправка может создать дубликат.')) return;
+                  setBusy(true); setFeedback('');
+                  try { await onReviewDelivery(selectedOrder.id, decision); setFeedback('Результат проверки сохранён'); }
+                  catch (err) { setFeedback(err instanceof Error ? err.message : 'Ошибка проверки'); }
+                  finally { setBusy(false); }
+                }}>{label}</button>)}</div>
+              </div>}
+
+              <label className="block">Вид результата<select value={deliveryKind} onChange={e => { setDeliveryKind(e.target.value as typeof deliveryKind); setDeliveryFile(null); }} className="block w-full border rounded-xl p-2 mt-1">
+                <option value="photo">Фото (JPEG или PNG, до 10 МБ)</option><option value="video">Видео (MP4, до 20 МБ)</option><option value="video_note">Видеокружок (квадратный MP4, до 1 минуты и 20 МБ)</option>
+              </select></label>
+              <input key={deliveryKind} type="file" accept={deliveryKind === 'photo' ? 'image/jpeg,image/png' : 'video/mp4'} onChange={e => setDeliveryFile(e.target.files?.[0] || null)} aria-label="Выберите готовый файл" />
+              <p className="text-xs">Клиент должен запустить бота. При ошибке или потере связи проверьте чат перед повторной отправкой.</p>
+              <button type="button" disabled={busy || !deliveryFile || !!pendingDelivery} className="rounded-xl bg-blue-700 text-white p-2 disabled:opacity-50" onClick={async () => {
+                if (!deliveryFile) return;
+                const sizeError = validateDeliverySize(deliveryKind, deliveryFile.size);
+                if (sizeError) { setFeedback(sizeError); return; }
+                if (!window.confirm('Отправить выбранный файл этому клиенту? Проверьте заказ и содержимое файла.')) return;
+                setBusy(true); setFeedback('');
+                try {
+                  if (deliveryKind === 'video_note') {
+                    const video = document.createElement('video'); const url = URL.createObjectURL(deliveryFile);
+                    try {
+                      await new Promise<void>((resolve, reject) => { video.onloadedmetadata = () => resolve(); video.onerror = () => reject(new Error('Не удалось прочитать видео.')); video.src = url; });
+                      if (!Number.isFinite(video.duration) || video.duration > 60 || video.videoWidth !== video.videoHeight) throw new Error('Кружок должен быть квадратным MP4 длительностью не более 60 секунд.');
+                    } finally { URL.revokeObjectURL(url); }
+                  }
+                  await onDeliverMedia(selectedOrder.id, deliveryKind, deliveryFile); setSelectedOrderId(null); setDeliveryFile(null); setFeedback('Результат отправлен в Telegram');
+                } catch (err) { setFeedback(err instanceof Error ? err.message : 'Ошибка отправки'); }
+                finally { setBusy(false); }
+              }}>Отправить результат</button>
+            </div>
+          )}
+
+
           <div className="flex flex-wrap items-center gap-2.5">
-            {selectedOrder.status !== 'completed' && (
+            {selectedOrder.status !== 'completed' && selectedOrder.paymentStatus !== 'awaiting_confirmation' && selectedOrder.paymentStatus !== 'refunded' && !selectedOrder.paymentId?.startsWith('tribute:') && (
               <button
                 type="button"
                 disabled={busy}
@@ -310,7 +410,7 @@ export function AdminCrmOrders({
                 Отметить выполненным и отправить результат
               </button>
             )}
-            {selectedOrder.status === 'awaiting_payment' && (
+            {selectedOrder.status === 'awaiting_payment' && selectedOrder.paymentStatus !== 'awaiting_confirmation' && (
               <button
                 type="button"
                 disabled={busy}
