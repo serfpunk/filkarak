@@ -244,6 +244,9 @@ export const api = {
   checkTributeProduct: (token: string) =>
     apiRequest<{ kind: 'found' | 'not_found' | 'unavailable' | 'not_configured'; id?: string; name?: string; acceptsCards?: boolean | null; configured?: boolean; truncated?: boolean }>('/api/admin/tribute/check-product', { method: 'POST' }, token),
 
+  testAdminNotifications: (token: string) =>
+    apiRequest<{ queued: number }>('/api/admin/notifications/test', { method: 'POST' }, token),
+
   retryTelegramNotice: (token: string, id: string) =>
     apiRequest<{ ok: boolean }>(`/api/admin/notifications/${encodeURIComponent(id)}/retry`, { method: 'POST' }, token),
 
@@ -258,9 +261,9 @@ export const api = {
   reviewDelivery: (token: string, orderId: string, decision: 'received' | 'not_received') =>
     apiRequest<{ order: Order }>(`/api/admin/orders/${encodeURIComponent(orderId)}/review-delivery`, { method: 'POST', body: JSON.stringify({ decision }) }, token),
 
-  confirmTributePayment: (token: string, orderId: string, purchaseId: string) =>
+  confirmTributePayment: (token: string, orderId: string, purchaseId: string, paidAt: string) =>
     apiRequest<{ order: Order }>(`/api/admin/orders/${encodeURIComponent(orderId)}/confirm-tribute`,
-      { method: 'POST', body: JSON.stringify({ purchaseId }) }, token),
+      { method: 'POST', body: JSON.stringify({ purchaseId, paidAt }) }, token),
 
   updateAdminOrder: (
     token: string,
