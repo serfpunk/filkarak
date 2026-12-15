@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Download, Link2 } from 'lucide-react';
 import { unmatchedTributePurchases } from '../../lib/tributeTest';
 import { validateDeliverySize } from '../../lib/deliverySize';
+import { encodeCsv } from '../../lib/csv';
 import {
   CrmLogEntry,
   formatRub,
@@ -16,13 +17,14 @@ interface AdminCrmOrdersProps {
   crmLogs: CrmLogEntry[];
   telegramNoticeCounts: { pending: number; failed: number; adminsConfigured: boolean; failedNotices: Array<{id: string; chatId: string}> };
   onRetryNotice: (id: string) => Promise<void>;
+  onTestNotices: () => Promise<number>;
   crmWebhookUrl: string;
   onUpdateOrder: (
     orderId: string,
     payload: { status?: OrderStatus; deliveryNote?: string; deliveryUrl?: string }
   ) => Promise<void>;
   onSaveWebhook: (url: string) => Promise<void>;
-  onConfirmTribute: (orderId: string, purchaseId: string) => Promise<void>;
+  onConfirmTribute: (orderId: string, purchaseId: string, paidAt: string) => Promise<void>;
   onDeliverMedia: (orderId: string, kind: 'photo' | 'video' | 'video_note', file: File) => Promise<void>;
   onReviewDelivery: (orderId: string, decision: 'received' | 'not_received') => Promise<void>;
 }
@@ -32,6 +34,7 @@ export function AdminCrmOrders({
   crmLogs,
   telegramNoticeCounts,
   onRetryNotice,
+  onTestNotices,
   crmWebhookUrl,
   onUpdateOrder,
   onSaveWebhook,
@@ -44,11 +47,15 @@ export function AdminCrmOrders({
   const [deliveryNote, setDeliveryNote] = useState('');
   const [deliveryUrl, setDeliveryUrl] = useState('');
   const [tributePurchaseId, setTributePurchaseId] = useState('');
+  const [tributePaidAt, setTributePaidAt] = useState('');
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [deliveryKind, setDeliveryKind] = useState<'photo' | 'video' | 'video_note'>('photo');
   const [deliveryFile, setDeliveryFile] = useState<File | null>(null);
   const [webhookInput, setWebhookInput] = useState(crmWebhookUrl);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [noticeFeedback, setNoticeFeedback] = useState('');
+  const [noticeBusy, setNoticeBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -70,6 +77,8 @@ export function AdminCrmOrders({
     setDeliveryNote(order.deliveryNote || '');
     setDeliveryUrl(order.deliveryUrl || '');
     setTributePurchaseId('');
+    setTributePaidAt('');
+    setConfirmCancel(false);
     setDeliveryFile(null);
     setDeliveryKind('photo');
     setFeedback('');
@@ -113,13 +122,13 @@ export function AdminCrmOrders({
       o.id,
       o.userName,
       o.telegramUsername,
-      o.title.replace(/"/g, '""'),
+      o.title,
       String(o.amountRub),
-      getOrderStatusLabel(o.status),
+      `${getOrderStatusLabel(o.status)}${o.paymentStatus === 'refunded' ? ' — уведомление о возврате' : ''}`,
       o.createdAt,
       o.deadlineAt || '',
     ]);
-    const csv = [headers, ...rows].map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const csv = encodeCsv([headers, ...rows]);
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -140,11 +149,20 @@ export function AdminCrmOrders({
         Уведомления об оплате и возврате: ожидают отправки — {telegramNoticeCounts.pending}; отклонены Telegram — {telegramNoticeCounts.failed}. Данные обновляются при повторном открытии админки.
         {!telegramNoticeCounts.adminsConfigured && <p className="mt-1 text-red-700">Не настроены Telegram ID администраторов: уведомления Филу и менеджеру не будут созданы.</p>}
         {telegramNoticeCounts.failed > 0 && <p className="mt-1 text-red-700">Проверьте, что получатели запустили и не заблокировали бота. После этого повторите отправку.</p>}
+        <div className="mt-2">
+          <button type="button" disabled={noticeBusy || !telegramNoticeCounts.adminsConfigured} className="rounded bg-zinc-900 px-2 py-1 text-white disabled:opacity-50" onClick={async () => {
+            setNoticeBusy(true); setNoticeFeedback('');
+            try { const count = await onTestNotices(); setNoticeFeedback(`Тест поставлен в очередь для ${count} получателей. Это ещё не доставка: проверьте чаты администраторов. Событие Tribute этим не проверяется.`); }
+            catch (e) { setNoticeFeedback(e instanceof Error ? e.message : 'Не удалось поставить тест в очередь.'); }
+            finally { setNoticeBusy(false); }
+          }}>Проверить уведомления администраторам</button>
+          {noticeFeedback && <p role="status" className="mt-2">{noticeFeedback}</p>}
+        </div>
         {telegramNoticeCounts.failedNotices.map(notice => <div className="mt-2 flex flex-wrap items-center gap-2" key={notice.id}>
           <span>Событие {notice.id}, Telegram ID {notice.chatId}</span>
           <button type="button" className="rounded bg-zinc-900 px-2 py-1 text-white" onClick={async () => {
-            try { await onRetryNotice(notice.id); setFeedback('Уведомление добавлено в очередь.'); }
-            catch (e) { setFeedback(e instanceof Error ? e.message : 'Не удалось повторить отправку.'); }
+            try { await onRetryNotice(notice.id); setNoticeFeedback('Уведомление добавлено в очередь. Это ещё не подтверждает доставку.'); }
+            catch (e) { setNoticeFeedback(e instanceof Error ? e.message : 'Не удалось повторить отправку.'); }
           }}>Повторить</button>
         </div>)}
       </div>
@@ -262,7 +280,7 @@ export function AdminCrmOrders({
                         <p className="font-semibold text-zinc-900">
                           {getOrderStatusLabel(order.status)}
                         </p>
-                        <p className={`font-mono-tabular mt-0.5 ${timerTone}`}>{deadline.label}</p>
+                        {order.paymentStatus === 'refunded' ? <p className="mt-0.5 font-semibold text-red-700">Получено уведомление о возврате — проверьте заказ</p> : <p className={`font-mono-tabular mt-0.5 ${timerTone}`}>{deadline.label}</p>}
                       </td>
                       <td className="py-3 px-4 align-top text-right font-mono-tabular font-semibold text-zinc-950 whitespace-nowrap">
                         {formatRub(order.amountRub)}
@@ -303,7 +321,9 @@ export function AdminCrmOrders({
 
           {feedback && <p role="status" className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{feedback}</p>}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {(selectedOrder.paymentStatus === 'awaiting_confirmation' || selectedOrder.paymentId?.startsWith('tribute:')) ? (
+            <p className="rounded-xl bg-zinc-50 border border-zinc-200 p-3 text-sm text-zinc-700">Для заказа Tribute после подтверждения оплаты используйте форму отправки файла ниже. Поля комментария и ссылки относятся к другим заказам и при отправке файла Tribute не передаются.</p>
+          ) : <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="crm-delivery-note" className="block text-xs font-medium text-zinc-700">
                 Комментарий к результату для покупателя
@@ -331,7 +351,7 @@ export function AdminCrmOrders({
                 className="w-full min-h-[42px] rounded-xl border border-zinc-300 px-3 text-sm"
               />
             </div>
-          </div>
+          </div>}
 
           {selectedOrder.paymentStatus === 'awaiting_confirmation' && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2 text-sm">
@@ -348,10 +368,23 @@ export function AdminCrmOrders({
                 </div>}
               </div>
               <label className="block">ID покупки Tribute<input value={tributePurchaseId} onChange={e => setTributePurchaseId(e.target.value)} inputMode="numeric" className="block w-full border rounded-xl p-2 mt-1" /></label>
-              <button type="button" disabled={busy || !tributePurchaseId.trim()} className="rounded-xl bg-blue-700 text-white p-2 disabled:opacity-50" onClick={async () => {
-                if (!window.confirm('Вы проверили в Tribute, что эта покупка принадлежит этому клиенту и оплачена?')) return;
+              <label className="block">Дата и время оплаты по данным Tribute
+                <input type="datetime-local" value={tributePaidAt} onChange={e => setTributePaidAt(e.target.value)} className="block w-full border rounded-xl p-2 mt-1" />
+              </label>
+              <p>Время вводится в часовом поясе устройства ({Intl.DateTimeFormat().resolvedOptions().timeZone || 'локальное время'}). Если в Tribute указан другой часовой пояс, сначала переведите время. Если время оплаты неизвестно, уточните его до подтверждения.</p>
+              <p>Срок выполнения будет отсчитываться от указанного времени оплаты, даже если подтверждение произошло позже.</p>
+              <button type="button" disabled={busy || !tributePurchaseId.trim() || !tributePaidAt} className="rounded-xl bg-blue-700 text-white p-2 disabled:opacity-50" onClick={async () => {
+                const paidDate = new Date(tributePaidAt);
+                const [datePart, timePart] = tributePaidAt.split('T');
+                const [year, month, day] = (datePart || '').split('-').map(Number);
+                const [hour, minute] = (timePart || '').split(':').map(Number);
+                if (!Number.isFinite(paidDate.getTime()) || paidDate.getFullYear() !== year || paidDate.getMonth() + 1 !== month || paidDate.getDate() !== day || paidDate.getHours() !== hour || paidDate.getMinutes() !== minute || paidDate.getTime() > Date.now()) {
+                  setFeedback('Проверьте дату, время оплаты и часовой пояс устройства. Время не должно быть в будущем.');
+                  return;
+                }
+                if (!window.confirm('Вы проверили в Tribute покупателя, оплату и указанное время? Срок выполнения будет рассчитан от времени оплаты.')) return;
                 setBusy(true); setFeedback('');
-                try { await onConfirmTribute(selectedOrder.id, tributePurchaseId.trim()); setSelectedOrderId(null); setFeedback('Оплата вручную сопоставлена с заказом'); }
+                try { await onConfirmTribute(selectedOrder.id, tributePurchaseId.trim(), paidDate.toISOString()); setSelectedOrderId(null); setFeedback('Оплата вручную сопоставлена с заказом'); }
                 catch (err) { setFeedback(err instanceof Error ? err.message : 'Ошибка сопоставления'); }
                 finally { setBusy(false); }
               }}>Подтвердить проверенную оплату</button>
@@ -376,7 +409,7 @@ export function AdminCrmOrders({
                 <option value="photo">Фото (JPEG или PNG, до 10 МБ)</option><option value="video">Видео (MP4, до 20 МБ)</option><option value="video_note">Видеокружок (квадратный MP4, до 1 минуты и 20 МБ)</option>
               </select></label>
               <input key={deliveryKind} type="file" accept={deliveryKind === 'photo' ? 'image/jpeg,image/png' : 'video/mp4'} onChange={e => setDeliveryFile(e.target.files?.[0] || null)} aria-label="Выберите готовый файл" />
-              <p className="text-xs">Клиент должен запустить бота. При ошибке или потере связи проверьте чат перед повторной отправкой.</p>
+              <p className="text-xs">Фото и видео отправляются с номером заказа; видеокружок — без подписи. Дополнительный комментарий и ссылка не отправляются. Клиент должен запустить бота. При ошибке или потере связи проверьте чат перед повторной отправкой.</p>
               <button type="button" disabled={busy || !deliveryFile || !!pendingDelivery} className="rounded-xl bg-blue-700 text-white p-2 disabled:opacity-50" onClick={async () => {
                 if (!deliveryFile) return;
                 const sizeError = validateDeliverySize(deliveryKind, deliveryFile.size);
@@ -421,14 +454,22 @@ export function AdminCrmOrders({
               </button>
             )}
             {selectedOrder.status !== 'cancelled' && selectedOrder.status !== 'completed' && (
-              <button
+              !confirmCancel ? <button
                 type="button"
                 disabled={busy}
-                onClick={() => handleComplete(selectedOrder.id, 'cancelled')}
+                onClick={() => setConfirmCancel(true)}
                 className="min-h-[42px] px-4 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 disabled:opacity-60 cursor-pointer"
               >
                 Отменить заказ
-              </button>
+              </button> : <div className="w-full rounded-xl border border-red-300 bg-red-50 p-3 space-y-2 text-sm text-red-900" role="alert">
+                <p className="font-semibold">Отменить заказ в приложении?</p>
+                <p>Это изменит только статус в приложении: заказ в Tribute не отменится, деньги автоматически не вернутся. Проверьте оплату в Tribute, даже если здесь она ещё не подтверждена. Возврат, если он необходим, нужно решать отдельно через Tribute.</p>
+                <p>После отмены сопоставить покупку с этим заказом в приложении не получится.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy} onClick={() => handleComplete(selectedOrder.id, 'cancelled')} className="rounded-lg bg-red-700 px-3 py-2 text-white disabled:opacity-50">Да, отменить в приложении</button>
+                  <button type="button" disabled={busy} onClick={() => setConfirmCancel(false)} className="rounded-lg border border-red-300 bg-white px-3 py-2 disabled:opacity-50">Не отменять</button>
+                </div>
+              </div>
             )}
           </div>
         </div>
