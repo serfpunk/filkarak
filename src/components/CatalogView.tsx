@@ -118,7 +118,7 @@ export function CatalogView({
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-5 text-white">
             <p className="text-sm font-semibold">{creatorProfile.name}</p>
             <p className="text-xs text-zinc-200">
-              {hasTributeTest ? 'Оплата тестовой сигны — через Tribute' : 'Заказы оформляются без оплаты'}
+              {hasTributeTest ? 'Оплата тестовой сигны — через Tribute' : 'Оформление заказов временно недоступно'}
             </p>
           </div>
         </div>
@@ -131,7 +131,7 @@ export function CatalogView({
           <div>
             <h2 className="text-sm font-semibold text-zinc-900">Срок выполнения</h2>
             <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-              {hasTributeTest ? 'Для тестовой сигны срок указан в Tribute; для остальных заказов таймер начинается после оформления.' : 'Срок указан в карточке каждой услуги. Таймер начинается после оформления.'}
+              {hasTributeTest ? 'Срок выполнения тестовой сигны указан в карточке товара Tribute.' : 'Срок выполнения будет указан при подключении оформления.'}
             </p>
           </div>
         </div>
@@ -143,7 +143,7 @@ export function CatalogView({
               {hasTributeTest ? 'Оплата тестовой сигны' : 'Оплата пока не подключена'}
             </h2>
             <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-              {hasTributeTest ? 'Тестовая сигна оплачивается на странице Tribute. Остальные заказы оформляются без оплаты.' : 'Сейчас заказ оформляется без списания денег. Оплату подключим позже.'}
+              {hasTributeTest ? 'Тестовая сигна оплачивается через Tribute. Остальные услуги временно недоступны для оформления.' : 'Оформление заказов временно недоступно. Информацию об оплате добавим позже.'}
             </p>
           </div>
         </div>
@@ -153,7 +153,7 @@ export function CatalogView({
           <div>
             <h2 className="text-sm font-semibold text-zinc-900">Своя идея и бюджет</h2>
             <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-              Предложите нестандартную задачу и цену: автор одобрит её или назовёт встречную стоимость.
+              Предложите нестандартную задачу и цену. Оформление заказов по идеям пока недоступно.
             </p>
           </div>
         </div>
@@ -165,7 +165,7 @@ export function CatalogView({
           <div>
             <h2 className="font-display text-2xl font-bold text-zinc-950">Каталог сигн и услуг</h2>
             <p className="text-sm text-zinc-500 mt-0.5">
-              {hasTributeTest ? 'Выберите формат и ознакомьтесь с условиями оформления' : 'Выберите формат и укажите пожелания при оформлении'}
+              {hasTributeTest ? 'Выберите доступную услугу и ознакомьтесь с условиями' : 'Оформление услуг временно недоступно'}
             </p>
           </div>
 

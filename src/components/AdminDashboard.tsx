@@ -215,6 +215,11 @@ export function AdminDashboard({
           orders={data.orders}
           crmLogs={data.crmLogs}
           telegramNoticeCounts={data.telegramNoticeCounts}
+          onTestNotices={async () => {
+            const result = await api.testAdminNotifications(adminToken);
+            try { setData(await api.fetchAdminDashboard(adminToken)); } catch { /* queue succeeded; refresh separately */ }
+            return result.queued;
+          }}
           onRetryNotice={async (id) => { await api.retryTelegramNotice(adminToken, id); setData(await api.fetchAdminDashboard(adminToken)); }}
           crmWebhookUrl={data.crmWebhookUrl}
           onUpdateOrder={async (orderId, payload: { status?: OrderStatus; deliveryNote?: string; deliveryUrl?: string }) => {
@@ -241,8 +246,8 @@ export function AdminDashboard({
             await api.reviewDelivery(adminToken, orderId, decision);
             setData(await api.fetchAdminDashboard(adminToken));
           }}
-          onConfirmTribute={async (orderId, purchaseId) => {
-            const res = await api.confirmTributePayment(adminToken, orderId, purchaseId);
+          onConfirmTribute={async (orderId, purchaseId, paidAt) => {
+            const res = await api.confirmTributePayment(adminToken, orderId, purchaseId, paidAt);
             setData(prev => prev ? { ...prev, orders: prev.orders.map(o => o.id === res.order.id ? res.order : o) } : prev);
           }}
           onSaveWebhook={async (url) => {

@@ -48,14 +48,14 @@ export function CheckoutModal({ service, pendingOrder, onClose, onCreateOrder }:
         </label>
         <button type="button" onClick={copyDetails} className="w-full rounded-xl border border-blue-700 text-blue-700 p-3">Скопировать данные заказа</button>
         {copyStatus?.orderId === pendingOrder.id && <p role="status" className="text-sm">{copyStatus.message}</p>}
-        <p className="text-sm">Если Tribute попросит указать детали заказа, вставьте туда этот текст. Номер заказа поможет администратору найти его.</p>
+        <p className="text-sm">Вставьте скопированный текст в поле «Детали заказа» в Tribute. Номер и пожелания помогут администратору найти ваш заказ. Если поля нет, обратитесь в поддержку.</p>
         <p className="text-sm">Если выберете вход по электронной почте, откройте письмо от Tribute и перейдите по ссылке для активации покупки. Если письмо не пришло, проверьте папку «Спам».</p>
-        <p className="text-sm">После оплаты и активации товара в Tribute покупку проверит администратор. Если вы уже оплатили, не платите повторно; при задержке обратитесь в поддержку. Срок выполнения начнётся после подтверждения.</p>
+        <p className="text-sm">После оплаты и активации товара в Tribute покупку проверит администратор. Если вы уже оплатили, не платите повторно; при задержке обратитесь в поддержку. Срок выполнения указан в условиях товара Tribute.</p>
         {tributeCheckoutUrl(pendingOrder.paymentConfirmationUrl) ?
           <button type="button" onClick={openTribute} className="w-full rounded-xl bg-blue-700 text-white p-3">Перейти к оплате в Tribute</button> :
           <p className="text-sm text-amber-800">Ссылка этого заказа больше не используется. Не оплачивайте повторно; обратитесь в поддержку.</p>}
       </div> : service && isTributeTestService(service) ? <form onSubmit={submit} className="space-y-4">
-        <p>{service.title} · цена товара {formatRub(service.priceRub)} · до 2 дней после подтверждения оплаты</p>
+        <p>{service.title} · цена товара {formatRub(service.priceRub)} · срок выполнения указан в Tribute</p>
         <p className="text-sm">Сначала сохраните пожелания, затем перейдите к оплате в Tribute. Там итоговая сумма может отличаться, а пожелания может потребоваться ввести ещё раз. После оплаты и активации товара покупку проверит администратор.</p>
         <label className="block text-sm">Пожелания к заказу<textarea className="block w-full border rounded-xl p-3 mt-2" value={instructions} onChange={e => setInstructions(e.target.value)} placeholder={service.instructionsHint} minLength={2} maxLength={600} required /></label>
         <button disabled={loading} className="w-full rounded-xl bg-blue-700 text-white p-3 disabled:opacity-60">{loading ? 'Сохраняем…' : 'Сохранить пожелания'}</button>

@@ -61,7 +61,9 @@ export function OrdersView({
             {orders.map((order) => {
               const deadline = getDeadlineStatus(order.deadlineAt, order.status, nowMs, order.executionDays || 3);
               const statusTone =
-                order.status === 'completed'
+                order.paymentStatus === 'refunded'
+                  ? 'text-red-700'
+                  : order.status === 'completed'
                   ? 'text-emerald-700'
                   : order.status === 'cancelled'
                   ? 'text-zinc-500'
@@ -86,7 +88,7 @@ export function OrdersView({
                         <span>{new Date(order.createdAt).toLocaleDateString('ru-RU')}</span>
                         {' · '}
                         <span className={`font-semibold ${statusTone}`}>
-                          {getOrderStatusLabel(order.status)}
+                          {getOrderStatusLabel(order.status)}{order.paymentStatus === 'refunded' ? ' · уведомление о возврате' : ''}
                         </span>
                       </p>
                       <h2 className="font-display text-lg font-semibold text-zinc-950">
@@ -103,8 +105,12 @@ export function OrdersView({
                     {order.customInstructions}
                   </p>
 
-                  {/* 3-day execution timer block */}
-                  {order.status === 'in_progress' && (
+                  {order.paymentStatus === 'refunded' && (
+                    <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Получено уведомление о возврате оплаты. Если есть вопросы о заказе или зачислении денег, обратитесь в поддержку.</p>
+                  )}
+
+                  {/* Do not show an active countdown after a refund notification. */}
+                  {order.status === 'in_progress' && order.paymentStatus !== 'refunded' && (
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between text-xs">
                         <span className={`inline-flex items-center gap-1.5 font-semibold ${statusTone}`}>
@@ -144,7 +150,7 @@ export function OrdersView({
 
                   {order.status === 'awaiting_payment' && (
                     order.paymentStatus === 'awaiting_confirmation' ? <div className="space-y-2">
-                      <p className="text-xs text-zinc-500">Ожидается проверка оплаты. Если вы уже оплатили, не оплачивайте повторно и обратитесь в поддержку.</p>
+                      <p className="text-xs text-zinc-500">Оплата пока не подтверждена. Если вы ещё не оплачивали заказ, откройте оплату ниже. Если уже оплатили, не платите повторно; при задержке обратитесь в поддержку.</p>
                       {tributeCheckoutUrl(order.paymentConfirmationUrl) ?
                         <button type="button" onClick={() => onResumePayment(order)} className="text-xs font-semibold text-blue-700 underline">Открыть оплату Tribute</button> :
                         <p className="text-xs text-amber-700">Ссылка этого заказа больше не используется. Обратитесь в поддержку.</p>}
