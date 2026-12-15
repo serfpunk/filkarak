@@ -36,11 +36,12 @@ import {
   dispatchCrmEvent,
   validateExternalWebhookUrl,
 } from './server/crmDispatcher';
-import { afterCommit, databaseRequest, initializeDatabase, getStore, saveStore, enqueueTelegramNotice, getTelegramNoticeCounts, retryFailedTelegramNotice, cancelPendingPaymentNotice, getDatabasePool } from './server/store';
+import { afterCommit, databaseRequest, initializeDatabase, getStore, saveStore, enqueueTelegramNotice, enqueueAdminTestNotices, getTelegramNoticeCounts, retryFailedTelegramNotice, cancelPendingPaymentNotice, getDatabasePool } from './server/store';
 import { startTelegramOutbox } from './server/telegramOutbox';
+import { adminNoticeChatIds } from './server/adminTestNotice';
 import { formatTributeReportedAmount, parseTributeWebhook } from './server/tributeWebhook';
 import { lookupTributeProduct } from './server/tributeProducts';
-import { validateTributeManualMatch } from './server/tributeMatch';
+import { validateTributeManualMatch, validateTributePaidAt } from './server/tributeMatch';
 import { sendTelegramDelivery, validateDeliveryFile, type DeliveryKind } from './server/telegramDelivery';
 import { canUseDeliveryAttempt, eligibleForDelivery, unresolvedDelivery } from './server/deliverySafety';
 import { isTributeTestService, TRIBUTE_TEST_URL } from './src/lib/tributeTest';
@@ -464,6 +465,17 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // A test is only queued for configured admins and never performs a payment.
+  app.post('/api/admin/notifications/test', requireAdminAuth, async (_req, res) => {
+    const chatIds = adminNoticeChatIds(process.env.TRIBUTE_ADMIN_CHAT_IDS || '');
+    if (!chatIds.length) { res.status(400).json({ error: 'Не настроены Telegram ID администраторов.' }); return; }
+    if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) { res.status(400).json({ error: 'Не настроен токен Telegram-бота.' }); return; }
+    try {
+      if (!(await enqueueAdminTestNotices(chatIds, crypto.randomUUID()))) { res.status(429).json({ error: 'Проверку можно запускать не чаще одного раза в минуту.' }); return; }
+      res.json({ queued: chatIds.length });
+    } catch { res.status(503).json({ error: 'Не удалось добавить проверку в очередь.' }); }
+  });
+
   app.post('/api/admin/notifications/:id/retry', requireAdminAuth, async (req, res) => {
     try {
       if (!(await retryFailedTelegramNotice(req.params.id))) { res.status(409).json({ error: 'Уведомление не найдено или уже обрабатывается.' }); return; }
@@ -480,12 +492,15 @@ async function startServer(): Promise<void> {
     const error = validateTributeManualMatch(order, store.orders, store.crmLogs, purchaseId);
     if (error) { res.status(409).json({ error }); return; }
     const now = new Date().toISOString();
+    const paidAt: unknown = req.body?.paidAt;
+    const paidAtError = validateTributePaidAt(paidAt, Date.parse(now));
+    if (paidAtError || typeof paidAt !== 'string') { res.status(400).json({ error: paidAtError || 'Укажите время оплаты.' }); return; }
     order.paymentId = `tribute:${purchaseId}`;
     order.paymentStatus = 'paid';
     order.status = 'in_progress';
-    order.paidAt = now;
+    order.paidAt = paidAt;
     order.acceptedAt = now;
-    order.deadlineAt = calculateDeadlineIso(now, order.executionDays || 2);
+    order.deadlineAt = calculateDeadlineIso(paidAt, order.executionDays || 2);
     const log = store.crmLogs.find(l => l.id === `tribute-purchase-${purchaseId}`)!;
     log.orderId = order.id;
     log.event = 'tribute.purchase_matched';
@@ -494,7 +509,7 @@ async function startServer(): Promise<void> {
     broadcastToAdmins('crm:log', log);
     broadcastToUserAndAdmins(order.userId, 'order:updated', order);
     if (order.telegramChatId) {
-      try { await enqueueTelegramNotice(`tribute-purchase-${purchaseId}:customer`, order.telegramChatId, `Оплата заказа <b>${escapeTelegramHtml(order.id)}</b> подтверждена. Фил приступит к выполнению; срок — до ${order.executionDays || 2} дней.`); }
+      try { await enqueueTelegramNotice(`tribute-purchase-${purchaseId}:customer`, order.telegramChatId, `Оплата заказа <b>${escapeTelegramHtml(order.id)}</b> подтверждена. Срок выполнения — до ${order.executionDays || 2} дней с момента оплаты.`); }
       catch { res.status(503).json({ error: 'Не удалось сохранить уведомление' }); return; }
     }
     res.json({ order });
