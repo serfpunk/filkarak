@@ -1,3 +1,4 @@
+import { queueAdminTestNotices } from './adminTestNotice';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import type { RequestHandler } from 'express';
@@ -141,6 +142,12 @@ export async function enqueueTelegramNotice(id: string, chatId: string, message:
   if (!client) throw new Error('Очередь доступна только внутри транзакции');
   await client.query(`INSERT INTO ch_telegram_outbox (id, chat_id, message) VALUES ($1,$2,$3)
     ON CONFLICT (id) DO NOTHING`, [id, chatId, message]);
+}
+/** Queue a rate-limited administrator test using the current database transaction. */
+export async function enqueueAdminTestNotices(chatIds: string[], testId: string): Promise<boolean> {
+  const client = context.getStore()?.client;
+  if (!client) throw new Error('Очередь доступна только внутри транзакции');
+  return queueAdminTestNotices(client, chatIds, testId);
 }
 export async function getTelegramNoticeCounts(): Promise<{ pending: number; failed: number; failedNotices: Array<{ id: string; chatId: string }> }> {
   const client = context.getStore()?.client;

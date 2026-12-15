@@ -1,5 +1,16 @@
 import type { CrmLogEntry, Order } from '../src/shared/domain';
 
+/** The admin enters the independently verified payment time, not the confirmation time. */
+export function validateTributePaidAt(value: unknown, nowMs: number = Date.now()): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+    return 'Укажите проверенные дату и время оплаты в Tribute.';
+  }
+  const time = Date.parse(value);
+  if (!Number.isFinite(time) || new Date(time).toISOString() !== value) return 'Некорректные дата или время оплаты.';
+  if (time > nowMs) return 'Время оплаты не может быть в будущем. Проверьте часовой пояс устройства.';
+  return null;
+}
+
 /** No heuristic matching: admins must independently verify the payer and payment in Tribute. */
 export function validateTributeManualMatch(order: Order, orders: Order[], logs: CrmLogEntry[], purchaseId: string): string | null {
   if (!/^[1-9]\d{0,19}$/.test(purchaseId)) return 'Введите корректный ID покупки Tribute.';

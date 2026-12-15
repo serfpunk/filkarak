@@ -102,7 +102,6 @@ export async function handleTelegramWebhookUpdate(update: {
   const appUrl = process.env.APP_URL?.trim() || '';
   const creatorName = store.creatorProfile.name;
   const openUrl = isHttpsUrl(appUrl) ? appUrl : '';
-  const paymentLine = 'Оплата пока не подключена. Заказ оформляется без списания денег.';
 
   if (!openUrl) {
     await sendTelegramMessage(
@@ -115,7 +114,7 @@ export async function handleTelegramWebhookUpdate(update: {
   if (text.startsWith('/start')) {
     await sendTelegramMessage(
       chatId,
-      `Привет${msg.from?.first_name ? `, ${escapeTelegramHtml(msg.from.first_name)}` : ''}! Добро пожаловать в студию <b>${escapeTelegramHtml(creatorName)}</b>.\n\nЗдесь можно заказать именную сигну, видео-привет или предложить свою идею. ${paymentLine} Срок выполнения указан в карточке услуги.`,
+      `Привет${msg.from?.first_name ? `, ${escapeTelegramHtml(msg.from.first_name)}` : ''}! Добро пожаловать в студию <b>${escapeTelegramHtml(creatorName)}</b>.\n\nИнформация о доступных услугах — в Mini App. Тестовую сигну можно оплатить через Tribute. После оплаты дождитесь проверки заказа. Если подтверждение задерживается, не платите повторно — напишите в поддержку. Идею можно предложить в Mini App, но оформление заказа по идее пока недоступно.`,
       { text: 'Открыть Mini App', webAppUrl: openUrl }
     );
     return;
